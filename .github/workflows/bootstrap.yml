@@ -1,0 +1,244 @@
+name: Auto-Generate Project Files and Test
+on:
+  push:
+    paths:
+      - '.github/workflows/bootstrap.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  setup-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate Multi-Module Java 17 Project
+        run: |
+          mkdir -p docs/adr
+          mkdir -p domain/src/main/java/com/example/order/domain/{model,command,event,port,service,exception}
+          mkdir -p adapters/src/main/java/com/example/order/adapters/{persistence,notification,time}
+          mkdir -p adapters/src/test/java/com/example/order
+
+          cat << 'EOF' > pom.xml
+          <project xmlns="http://apache.org"
+                   xmlns:xsi="http://w3.org"
+                   xsi:schemaLocation="http://apache.org https://apache.org">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>order-approval-hexagonal</artifactId>
+              <version>1.0.0</version>
+              <packaging>pom</packaging>
+              <modules>
+                  <module>domain</module>
+                  <module>adapters</module>
+              </modules>
+              <properties>
+                  <maven.compiler.source>17</maven.compiler.source>
+                  <maven.compiler.target>17</maven.compiler.target>
+                  <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              </properties>
+              <dependencyManagement>
+                  <dependencies>
+                      <dependency>
+                          <groupId>org.junit.jupiter</groupId>
+                          <artifactId>junit-jupiter</artifactId>
+                          <version>5.10.2</version>
+                          <scope>test</scope>
+                      </dependency>
+                  </dependencies>
+              </dependencyManagement>
+          </project>
+          EOF
+
+          cat << 'EOF' > domain/pom.xml
+          <project xmlns="http://apache.org"
+                   xmlns:xsi="http://w3.org"
+                   xsi:schemaLocation="http://apache.org https://apache.org">
+              <modelVersion>4.0.0</modelVersion>
+              <parent>
+                  <groupId>com.example</groupId>
+                  <artifactId>order-approval-hexagonal</artifactId>
+                  <version>1.0.0</version>
+              </parent>
+              <artifactId>domain</artifactId>
+          </project>
+          EOF
+
+          cat << 'EOF' > adapters/pom.xml
+          <project xmlns="http://apache.org"
+                   xmlns:xsi="http://w3.org"
+                   xsi:schemaLocation="http://apache.org https://apache.org">
+              <modelVersion>4.0.0</modelVersion>
+              <parent>
+                  <groupId>com.example</groupId>
+                  <artifactId>order-approval-hexagonal</artifactId>
+                  <version>1.0.0</version>
+              </parent>
+              <artifactId>adapters</artifactId>
+              <dependencies>
+                  <dependency>
+                      <groupId>com.example</groupId>
+                      <artifactId>domain</artifactId>
+                      <version>1.0.0</version>
+                  </dependency>
+                  <dependency>
+                      <groupId>org.junit.jupiter</groupId>
+                      <artifactId>junit-jupiter</artifactId>
+                      <scope>test</scope>
+                  </dependency>
+              </dependencies>
+              <build>
+                  <plugins>
+                      <plugin>
+                          <groupId>org.apache.maven.plugins</groupId>
+                          <artifactId>maven-surefire-plugin</artifactId>
+                          <version>3.2.5</version>
+                      </plugin>
+                  </plugins>
+              </build>
+          </project>
+          EOF
+
+          cat << 'EOF' > domain/src/main/java/com/example/order/domain/exception/InvalidOrderStateException.java
+          package com.example.order.domain.exception;
+
+          public class InvalidOrderStateException extends RuntimeException {
+              public InvalidOrderStateException(String message) {
+                  super(message);
+              }
+          }
+          EOF
+
+          cat << 'EOF' > domain/src/main/java/com/example/order/domain/model/OrderStatus.java
+          package com.example.order.domain.model;
+
+          public enum OrderStatus {
+              DRAFT, CONFIRMED, PAID, CANCELLED
+          }
+          EOF
+
+          cat << 'EOF' > domain/src/main/java/com/example/order/domain/model/OrderId.java
+          package com.example.order.domain.model;
+
+          import java.util.Objects;
+          import java.util.UUID;
+
+          public record OrderId(UUID value) {
+              public OrderId { Objects.requireNonNull(value, "OrderId cannot be null"); }
+              public static OrderId generate() { return new OrderId(UUID.randomUUID()); }
+          }
+          EOF
+
+          cat << 'EOF' > domain/src/main/java/com/example/order/domain/model/Quantity.java
+          package com.example.order.domain.model;
+
+          public record Quantity(int value) {
+              public Quantity {
+                  if (value <= 0) {
+                      throw new IllegalArgumentException("Quantity must be a positive whole number.");
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > domain/src/main/java/com/example/order/domain/model/Money.java
+          package com.example.order.domain.model;
+
+          import java.math.BigDecimal;
+          import java.util.Objects;
+
+          public record Money(BigDecimal amount) {
+              public static final Money ZERO = new Money(BigDecimal.ZERO);
+
+              public Money {
+                  Objects.requireNonNull(amount, "Amount cannot be null");
+                  if (amount.compareTo(BigDecimal.ZERO) < 0) {
+                      throw new IllegalArgumentException("Money amount cannot be negative.");
+                  }
+              }
+
+              public static Money of(String amount) { return new Money(new BigDecimal(amount)); }
+              public Money multiply(Quantity quantity) { return new Money(this.amount.multiply(BigDecimal.valueOf(quantity.value()))); }
+              public Money add(Money other) { return new Money(this.amount.add(other.amount)); }
+          }
+          EOF
+
+          cat << 'EOF' > domain/src/main/java/com/example/order/domain/model/OrderLine.java
+          package com.example.order.domain.model;
+
+          import java.util.Objects;
+
+          public record OrderLine(String productId, Money unitPrice, Quantity quantity) {
+              public OrderLine {
+                  Objects.requireNonNull(productId, "Product ID cannot be null");
+                  if (productId.isBlank()) throw new IllegalArgumentException("Product ID cannot be blank");
+                  Objects.requireNonNull(unitPrice, "Unit price cannot be null");
+                  Objects.requireNonNull(quantity, "Quantity cannot be null");
+              }
+
+              public Money lineTotal() { return unitPrice.multiply(quantity); }
+          }
+          EOF
+
+          cat << 'EOF' > domain/src/main/java/com/example/order/domain/event/DomainEvent.java
+          package com.example.order.domain.event;
+
+          import com.example.order.domain.model.OrderId;
+          import java.time.Instant;
+
+          public sealed interface DomainEvent permits OrderConfirmed, PaymentRecorded, OrderCancelled {
+              OrderId orderId();
+              Instant occurredAt();
+          }
+          EOF
+
+          cat << 'EOF' > domain/src/main/java/com/example/order/domain/event/OrderConfirmed.java
+          package com.example.order.domain.event;
+
+          import com.example.order.domain.model.Money;
+          import com.example.order.domain.model.OrderId;
+          import java.time.Instant;
+
+          public record OrderConfirmed(OrderId orderId, Money totalAmount, Instant occurredAt) implements DomainEvent {}
+          EOF
+
+          cat << 'EOF' > domain/src/main/java/com/example/order/domain/event/PaymentRecorded.java
+          package com.example.order.domain.event;
+
+          import com.example.order.domain.model.Money;
+          import com.example.order.domain.model.OrderId;
+          import java.time.Instant;
+
+          public record PaymentRecorded(OrderId orderId, Money amountPaid, Instant occurredAt) implements DomainEvent {}
+          EOF
+
+          cat << 'EOF' > domain/src/main/java/com/example/order/domain/event/OrderCancelled.java
+          package com.example.order.domain.event;
+
+          import com.example.order.domain.model.OrderId;
+          import java.time.Instant;
+
+          public record OrderCancelled(OrderId orderId, String reason, Instant occurredAt) implements DomainEvent {}
+          EOF
+
+          cat << 'EOF' > domain/src/main/java/com/example/order/domain/model/Order.java
+          package com.example.order.domain.model;
+
+          import com.example.order.domain.event.*;
+          import com.example.order.domain.exception.InvalidOrderStateException;
+
+          import java.time.Instant;
+          import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.List;
+          import java.util.Objects;
+
+          public class Order {
+              private final OrderId id;
+              private final List<OrderLine> lines = new ArrayList<>();
+              private final List<DomainEvent> domainEvents = new ArrayList<>();
+              private OrderStatus status;
+
+              public Order(OrderId id) {
